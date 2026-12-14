@@ -6,7 +6,10 @@
 #define SPIDERMONKEY_INTERFACE_H
 
 #include <jsapi.h>
+
+#include <optional>
 #include <string>
+#include <string_view>
 
 class spidermonkey_state
 {
@@ -14,25 +17,15 @@ class spidermonkey_state
     int branch_count = 0;
     bool terminate = false;
     bool error = false;
-    spidermonkey_state() {}
-    ~spidermonkey_state() { free_error(); }
-    void replace_error(const char* m = "undefined error", unsigned int l = 0,
-                       const char* os = "<unknown>");
-    char* error_to_json();
+    void replace_error(std::string_view m = "undefined error", unsigned int l = 0,
+                       std::string_view os = "<unknown>");
+    void reset_error();
+    std::string error_to_json() const;
 
   private:
     unsigned int lineno = 0;
-    std::string* msg = nullptr;
-    std::string* offending_source = nullptr;
-    void free_error()
-    {
-        if (error)
-        {
-            error = false;
-            delete msg;
-            delete offending_source;
-        }
-    }
+    std::string msg;
+    std::string offending_source;
 };
 
 class spidermonkey_vm
@@ -44,9 +37,10 @@ class spidermonkey_vm
     spidermonkey_vm(size_t thread_stack, uint32_t heap_size);
     ~spidermonkey_vm();
 
-    // Erlang binaries aren't null-terminated, so we have to provide length explicitly
-    bool sm_eval(const char* filename, size_t filename_length, const char* code,
-                 size_t code_length, char** output, int handle_retval);
+    // Erlang binaries are not null-terminated, so the source and file name are
+    // passed as string_views with explicit lengths.
+    bool sm_eval(std::string_view filename, std::string_view code,
+                 std::optional<std::string>* output, int handle_retval);
     void sm_stop();
 
   private:

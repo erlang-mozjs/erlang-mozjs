@@ -8,6 +8,8 @@
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
+#include <memory>
+#include <new>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -149,75 +151,68 @@ bool js_log(JSContext* cx, unsigned argc, JS::Value* vp)
         }
 
         int raw_fd = open(filename.get(), O_RDWR | O_CREAT | O_APPEND, S_IRUSR | S_IWUSR);
-        if (raw_fd >= 0)
-        {
-            FILE* fd = fdopen(raw_fd, "a+");
-            if (!fd)
-            {
-                close(raw_fd);
-                args.rval().setBoolean(false);
-                return true;
-            }
-
-            struct tm tmp;
-            time_t t;
-
-            t = time(nullptr);
-            if (localtime_r(&t, &tmp) != nullptr)
-            {
-                fprintf(fd, "%02d/%02d/%04d (%02d:%02d:%02d): ", tmp.tm_mon + 1, tmp.tm_mday,
-                        tmp.tm_year + 1900, tmp.tm_hour, tmp.tm_min, tmp.tm_sec);
-
-                fwrite(output.get(), 1, strlen(output.get()), fd);
-                fwrite("\n", 1, 1, fd);
-                fclose(fd);
-
-                args.rval().setBoolean(true);
-            }
-            else
-            {
-                fclose(fd);
-                args.rval().setBoolean(false);
-            }
-        }
-        else
+        if (raw_fd < 0)
         {
             args.rval().setBoolean(false);
+            return true;
         }
+
+        FILE* raw_file = fdopen(raw_fd, "a+");
+        if (!raw_file)
+        {
+            close(raw_fd);
+            args.rval().setBoolean(false);
+            return true;
+        }
+        std::unique_ptr<FILE, int (*)(FILE*)> fd(raw_file, &fclose);
+
+        struct tm tmp;
+        time_t t = time(nullptr);
+        if (localtime_r(&t, &tmp) == nullptr)
+        {
+            args.rval().setBoolean(false);
+            return true;
+        }
+
+        fprintf(fd.get(), "%02d/%02d/%04d (%02d:%02d:%02d): ", tmp.tm_mon + 1, tmp.tm_mday,
+                tmp.tm_year + 1900, tmp.tm_hour, tmp.tm_min, tmp.tm_sec);
+        fwrite(output.get(), 1, strlen(output.get()), fd.get());
+        fwrite("\n", 1, 1, fd.get());
+
+        args.rval().setBoolean(true);
     }
     return true;
 }
 
-void spidermonkey_state::replace_error(const char* m, unsigned int l, const char* os)
+void spidermonkey_state::replace_error(std::string_view m, unsigned int l, std::string_view os)
 {
-    free_error();
-
-    msg = new std::string(m);
+    msg.assign(m);
     lineno = l;
-    if (os)
-        offending_source = new std::string(os);
-    else
-        offending_source = new std::string("<internally_generated>");
+    offending_source.assign(os);
     error = true;
 }
 
-char* spidermonkey_state::error_to_json()
+void spidermonkey_state::reset_error()
+{
+    error = false;
+    lineno = 0;
+    msg.clear();
+    offending_source.clear();
+}
+
+std::string spidermonkey_state::error_to_json() const
 {
     std::string json;
-    json.reserve(msg->length() + offending_source->length() + 32);
+    json.reserve(msg.length() + offending_source.length() + 32);
     json += "{\"lineno\": ";
     json += std::to_string(lineno);
     json += ", \"message\": \"";
-    json_escape(json, *msg);
+    json_escape(json, msg);
     json += "\", \"source\": \"";
-    json_escape(json, *offending_source);
+    json_escape(json, offending_source);
     json += "\"}";
 
-    char* retval = new char[json.size() + 1];
-    memcpy(retval, json.c_str(), json.size() + 1);
-
-    free_error();
-    return retval;
+    return json;
 }
 
 spidermonkey_vm::spidermonkey_vm(size_t thread_stack, uint32_t heap_size)
@@ -227,7 +222,13 @@ spidermonkey_vm::spidermonkey_vm(size_t thread_stack, uint32_t heap_size)
 /* Bytes to allocate before GC */
 #define MAX_GC_SIZE 1024 * 1024
 
+    /* Allocate before the context exists, so a bad_alloc here cannot leak a
+       SpiderMonkey context: the constructor has nothing to undo yet. */
+    std::unique_ptr<spidermonkey_state> state(new spidermonkey_state());
+
     context = JS_NewContext(MAX_GC_SIZE);
+    if (!context)
+        throw std::bad_alloc();
 
     JS::InitSelfHostedCode(context);
 
@@ -242,10 +243,15 @@ spidermonkey_vm::spidermonkey_vm(size_t thread_stack, uint32_t heap_size)
 
     JS::RealmOptions options;
 
-    spidermonkey_state* state = new spidermonkey_state();
-
     JS::RootedObject g(context, JS_NewGlobalObject(context, &global_class, nullptr,
                                                    JS::FireOnNewGlobalHook, options));
+    if (!g)
+    {
+        /* global is not rooted yet, so the context can be released safely. */
+        JS_DestroyContext(context);
+        context = nullptr;
+        throw std::bad_alloc();
+    }
     this->global.init(context, g);
 
     JSAutoRealm ar(context, g);
@@ -258,7 +264,7 @@ spidermonkey_vm::spidermonkey_vm(size_t thread_stack, uint32_t heap_size)
 
     JS::SetWarningReporter(context, on_error);
     JS_AddInterruptCallback(context, on_branch);
-    JS_SetContextPrivate(context, state);
+    JS_SetContextPrivate(context, state.release());
     JS_DefineFunction(context, g, "ejsLog", js_log, 0, 0);
 }
 
@@ -283,19 +289,22 @@ void spidermonkey_vm::sm_stop()
     JS_RequestInterruptCallback(this->context);
 }
 
-bool spidermonkey_vm::sm_eval(const char* filename, size_t filename_length, const char* code,
-                              size_t code_length, char** output, int handle_retval)
+bool spidermonkey_vm::sm_eval(std::string_view filename, std::string_view code,
+                              std::optional<std::string>* output, int handle_retval)
 {
-
     JSAutoRealm ar(this->context, this->global);
 
-    char* filename0 = strndup(filename, filename_length);
+    auto* state = static_cast<spidermonkey_state*>(JS_GetContextPrivate(this->context));
+    state->reset_error();
+
+    /* CompileOptions only keeps the pointer, so the file name has to stay
+       alive until the compilation is done. */
+    std::string filename_storage(filename);
     JS::CompileOptions options(this->context);
-    options.setFileAndLine(filename0, 1);
-    free(filename0);
+    options.setFileAndLine(filename_storage.c_str(), 1);
 
     JS::SourceText<mozilla::Utf8Unit> source;
-    if (!source.init(this->context, code, code_length, JS::SourceOwnership::Borrowed))
+    if (!source.init(this->context, code.data(), code.size(), JS::SourceOwnership::Borrowed))
     {
         return false;
     }
@@ -304,7 +313,6 @@ bool spidermonkey_vm::sm_eval(const char* filename, size_t filename_length, cons
     if (!script)
     {
         this->check_js_exception();
-        auto* state = static_cast<spidermonkey_state*>(JS_GetContextPrivate(this->context));
         if (!state->error)
         {
             /* check_js_exception didn't capture a structured error.
@@ -316,8 +324,6 @@ bool spidermonkey_vm::sm_eval(const char* filename, size_t filename_length, cons
         *output = state->error_to_json();
         return false;
     }
-
-    auto* state = static_cast<spidermonkey_state*>(JS_GetContextPrivate(this->context));
 
     JS::RootedValue result(this->context);
     bool exec_ok = JS_ExecuteScript(this->context, script, &result);
@@ -345,10 +351,29 @@ bool spidermonkey_vm::sm_eval(const char* filename, size_t filename_length, cons
     if (handle_retval)
     {
         JS::RootedString str(this->context, JS::ToString(this->context, result));
+        if (!str)
+        {
+            /* ToString leaves the exception from a throwing toString() pending.
+               Capture and clear it, or it would be reported as the error of a
+               later evaluation. */
+            this->check_js_exception();
+            if (!state->error)
+                state->replace_error("could not convert the result to a string", 0, "<unknown>");
+            *output = state->error_to_json();
+            return false;
+        }
+
         JS::UniqueChars buf(JS_EncodeStringToUTF8(this->context, str));
-        size_t size = strlen(buf.get());
-        *output = new char[size + 1];
-        strncpy(*output, buf.get(), size + 1);
+        if (!buf)
+        {
+            this->check_js_exception();
+            if (!state->error)
+                state->replace_error("could not encode the result as UTF-8", 0, "<unknown>");
+            *output = state->error_to_json();
+            return false;
+        }
+
+        output->emplace(buf.get());
     }
 
     return true;
