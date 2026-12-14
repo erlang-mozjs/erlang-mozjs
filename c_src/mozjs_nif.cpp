@@ -4,6 +4,11 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <new>
+#include <optional>
+#include <string>
+#include <string_view>
 
 #include "erl_nif.h"
 
@@ -16,12 +21,22 @@ static ErlNifResourceType* mozjs_RESOURCE = nullptr;
 ERL_NIF_TERM atom_ok;
 ERL_NIF_TERM atom_error;
 ERL_NIF_TERM atom_noinit;
+ERL_NIF_TERM atom_enomem;
 
 struct mozjs_handle
 {
     spidermonkey_vm* vm = nullptr;
     ErlNifMutex* mtx = nullptr;
 };
+
+/* An ErlNifBinary of size zero may carry a null data pointer, and a
+   string_view must not be built from one. */
+static std::string_view binary_view(const ErlNifBinary& bin)
+{
+    if (bin.size == 0)
+        return std::string_view();
+    return std::string_view(reinterpret_cast<const char*>(bin.data), bin.size);
+}
 
 // Prototypes
 static ERL_NIF_TERM mozjs_init(ErlNifEnv* env, int argc, const ERL_NIF_TERM argv[]);
@@ -60,9 +75,28 @@ static ERL_NIF_TERM mozjs_init(ErlNifEnv* env, int argc, const ERL_NIF_TERM argv
 
     auto* handle =
         static_cast<mozjs_handle*>(enif_alloc_resource(mozjs_RESOURCE, sizeof(mozjs_handle)));
+    if (handle == nullptr)
+        return enif_raise_exception(env, atom_enomem);
+
     handle->mtx = enif_mutex_create("mozjs_handle");
-    handle->vm = new spidermonkey_vm(static_cast<size_t>(thread_stack_mb) * mib,
-                                     static_cast<uint32_t>(heap_size_mb * mib));
+    if (handle->mtx == nullptr)
+    {
+        enif_release_resource(handle);
+        return enif_raise_exception(env, atom_enomem);
+    }
+
+    try
+    {
+        handle->vm = new spidermonkey_vm(static_cast<size_t>(thread_stack_mb) * mib,
+                                         static_cast<uint32_t>(heap_size_mb * mib));
+    }
+    catch (const std::bad_alloc&)
+    {
+        enif_mutex_destroy(handle->mtx);
+        handle->mtx = nullptr;
+        enif_release_resource(handle);
+        return enif_raise_exception(env, atom_enomem);
+    }
 
     ERL_NIF_TERM result = enif_make_resource(env, handle);
     enif_release_resource(handle);
@@ -98,19 +132,18 @@ static ERL_NIF_TERM mozjs_eval(ErlNifEnv* env, int argc, const ERL_NIF_TERM argv
         return enif_make_tuple2(env, atom_error, atom_noinit);
     }
 
-    char* output = nullptr;
-    bool retval = handle->vm->sm_eval(reinterpret_cast<const char*>(filename.data), filename.size,
-                                      reinterpret_cast<const char*>(code.data), code.size, &output,
-                                      handle_retval);
+    std::optional<std::string> output;
+    bool retval =
+        handle->vm->sm_eval(binary_view(filename), binary_view(code), &output, handle_retval);
 
     enif_mutex_unlock(handle->mtx);
 
     if (output)
     {
         ErlNifBinary bin_result;
-        enif_alloc_binary(strlen(output), &bin_result);
-        memcpy(bin_result.data, output, bin_result.size);
-        delete[] output;
+        if (!enif_alloc_binary(output->size(), &bin_result))
+            return enif_raise_exception(env, atom_enomem);
+        memcpy(bin_result.data, output->data(), output->size());
 
         if (retval)
             return enif_make_tuple2(env, atom_ok, enif_make_binary(env, &bin_result));
@@ -220,6 +253,7 @@ static int on_load(ErlNifEnv* env, void** priv_data, ERL_NIF_TERM load_info)
     atom_ok = enif_make_atom(env, "ok");
     atom_error = enif_make_atom(env, "error");
     atom_noinit = enif_make_atom(env, "mozjs_not_initialized");
+    atom_enomem = enif_make_atom(env, "enomem");
 
     JS_Init();
     std::atexit(mozjs_atexit);

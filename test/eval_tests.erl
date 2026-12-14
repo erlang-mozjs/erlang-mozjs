@@ -193,6 +193,31 @@ error_test_() ->
                         )
                     )},
 
+                %% The file name must outlive the compilation; if it is freed
+                %% too early SpiderMonkey cannot describe the error and the
+                %% generic "compilation failed" fallback is returned instead.
+                {"Syntax error reports its real line number",
+                    ?_assertMatch(
+                        {error, #{<<"lineno">> := 3, <<"message">> := _}},
+                        js:define(Handle, <<"var a = 1;\nvar b = 2;\nvar c = ;">>)
+                    )},
+
+                %% A throwing toString() leaves a pending exception behind.
+                %% Report it (and clear it) instead of the generic
+                %% "could not convert the result to a string" message.
+                {"Throwing toString reports its own error",
+                    ?_assertMatch(
+                        {error, #{<<"message">> := <<"boom">>}},
+                        decode_error(
+                            mozjs_nif:sm_eval(
+                                Handle,
+                                <<"tos.js">>,
+                                <<"var o = {toString: function() { throw new Error('boom'); }}; o;">>,
+                                1
+                            )
+                        )
+                    )},
+
                 {"Define fun with arity 2...",
                     ?_assertEqual(
                         ok,
@@ -262,6 +287,12 @@ error_json_escaping_test_() ->
         end}.
 
 %% Internal functions
+%% @doc Decode the JSON error payload returned by the NIF.
+decode_error({error, Json}) when is_binary(Json) ->
+    {error, jsx:decode(Json)};
+decode_error(Other) ->
+    Other.
+
 verify_error({error, #{<<"lineno">> := LineNo, <<"message">> := Msg, <<"source">> := Source}}) when
     is_number(LineNo), is_binary(Msg), is_binary(Source)
 ->
