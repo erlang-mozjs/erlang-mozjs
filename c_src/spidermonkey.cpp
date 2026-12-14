@@ -21,6 +21,53 @@
 
 #include "spidermonkey.h"
 
+/* Escape a UTF-8 string for embedding into a JSON string literal.  Control
+   characters below 0x20 are not legal in JSON strings, so they are escaped
+   too, even though some parsers accept them raw. */
+static void json_escape(std::string& out, const std::string& in)
+{
+    static const char hex[] = "0123456789abcdef";
+    for (const unsigned char c : in)
+    {
+        switch (c)
+        {
+        case '"':
+            out += "\\\"";
+            break;
+        case '\\':
+            out += "\\\\";
+            break;
+        case '\b':
+            out += "\\b";
+            break;
+        case '\f':
+            out += "\\f";
+            break;
+        case '\n':
+            out += "\\n";
+            break;
+        case '\r':
+            out += "\\r";
+            break;
+        case '\t':
+            out += "\\t";
+            break;
+        default:
+            if (c < 0x20)
+            {
+                out += "\\u00";
+                out += hex[(c >> 4) & 0x0f];
+                out += hex[c & 0x0f];
+            }
+            else
+            {
+                out += static_cast<char>(c);
+            }
+            break;
+        }
+    }
+}
+
 /* The class of the global object. */
 static constexpr JSClass global_class = {"global", JSCLASS_GLOBAL_FLAGS,
                                          &JS::DefaultGlobalClassOps};
@@ -156,31 +203,18 @@ void spidermonkey_state::replace_error(const char* m, unsigned int l, const char
 
 char* spidermonkey_state::error_to_json()
 {
-    std::string* escaped_source = new std::string();
-    bool escaped = false;
-    for (char c : *offending_source)
-    {
-        if (c == '\\')
-        {
-            *escaped_source += c;
-            escaped = true;
-        }
-        else
-        {
-            if ((c == '"') && !escaped)
-                *escaped_source += "\\\"";
-            else
-                *escaped_source += c;
-            escaped = false;
-        }
-    }
+    std::string json;
+    json.reserve(msg->length() + offending_source->length() + 32);
+    json += "{\"lineno\": ";
+    json += std::to_string(lineno);
+    json += ", \"message\": \"";
+    json_escape(json, *msg);
+    json += "\", \"source\": \"";
+    json_escape(json, *offending_source);
+    json += "\"}";
 
-    const char fmt[] = "{\"lineno\": %u, \"message\": \"%s\", \"source\": \"%s\"}";
-    size_t size = escaped_source->length() + msg->length() + strlen(fmt);
-    char* retval = new char[size];
-
-    snprintf(retval, size, fmt, lineno, msg->c_str(), escaped_source->c_str());
-    delete escaped_source;
+    char* retval = new char[json.size() + 1];
+    memcpy(retval, json.c_str(), json.size() + 1);
 
     free_error();
     return retval;

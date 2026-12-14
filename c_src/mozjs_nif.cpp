@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2020-2026 Peter Lemenkov <lemenkov@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
 
+#include <cstdint>
 #include <cstdlib>
 
 #include "erl_nif.h"
@@ -37,15 +38,31 @@ static ErlNifFunc nif_funcs[] = {
 static ERL_NIF_TERM mozjs_init(ErlNifEnv* env, int argc, const ERL_NIF_TERM argv[])
 {
     (void)argc;
+
+    /* Both arguments are sizes in MiB.  The heap size ends up as a uint32_t
+       byte count in JS_SetGCParameter, and SpiderMonkey segfaults on a zero
+       cap, so reject anything that would wrap instead of accepting it. */
+    constexpr unsigned int mib = 1024u * 1024u;
+    unsigned int thread_stack_mb = 0;
+    unsigned int heap_size_mb = 0;
+    if (!enif_get_uint(env, argv[0], &thread_stack_mb) ||
+        !enif_get_uint(env, argv[1], &heap_size_mb))
+        return enif_make_badarg(env);
+    if (heap_size_mb == 0 || heap_size_mb > UINT32_MAX / mib)
+        return enif_make_badarg(env);
+    /* The stack quota is a size_t, so only a 32-bit size_t can overflow: there
+       the byte count does not fit above 4095 MiB.  On 64-bit platforms this
+       comparison is constant, hence the guard. */
+#if SIZE_MAX <= UINT32_MAX
+    if (thread_stack_mb > SIZE_MAX / mib)
+        return enif_make_badarg(env);
+#endif
+
     auto* handle =
         static_cast<mozjs_handle*>(enif_alloc_resource(mozjs_RESOURCE, sizeof(mozjs_handle)));
     handle->mtx = enif_mutex_create("mozjs_handle");
-    unsigned int thread_stack = 0;
-    uint32_t heap_size = 0;
-    enif_get_uint(env, argv[0], &thread_stack);
-    enif_get_uint(env, argv[1], &heap_size);
-    handle->vm = new spidermonkey_vm(static_cast<size_t>(thread_stack) * (1024 * 1024),
-                                     heap_size * (1024 * 1024));
+    handle->vm = new spidermonkey_vm(static_cast<size_t>(thread_stack_mb) * mib,
+                                     static_cast<uint32_t>(heap_size_mb * mib));
 
     ERL_NIF_TERM result = enif_make_resource(env, handle);
     enif_release_resource(handle);
