@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: © 2025 Peter Lemenkov
+# SPDX-FileCopyrightText: © 2025-2026 Peter Lemenkov
 #
 # SPDX-License-Identifier: CC0-1.0
 
@@ -30,7 +30,7 @@ jobs:
             erlang-rebar3-pc \
             gcc-c++ \
             make \
-            mozjs128-devel \
+            mozjs140-devel \
             pkg-config \
             python3-pip \
             which

@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: © 2022 LGTM Migrator
-# SPDX-FileCopyrightText: © 2022-2025 Peter Lemenkov
+# SPDX-FileCopyrightText: © 2022-2026 Peter Lemenkov
 # SPDX-FileCopyrightText: © 2023-2025 dependabot[bot]
 #
 # SPDX-License-Identifier: CC0-1.0
@@ -46,7 +46,7 @@ jobs:
 
       - name: Build
         run: |
-          CXXFLAGS="$(pkg-config --cflags mozjs-115) -std=c++17"
+          CXXFLAGS="$(pkg-config --cflags mozjs-140) -std=c++17"
           ERL_INTERFACE="$(erl -noshell -eval 'io:format("~s",[code:lib_dir(erl_interface,include)]),halt().')"
           ERTS_INCLUDE="$(erl -noshell -eval 'io:format("~s",[filename:join([code:root_dir(),"erts-"++erlang:system_info(version),"include"])]),halt().')"
           g++ -c -fPIC $CXXFLAGS -I"$ERL_INTERFACE" -I"$ERTS_INCLUDE" c_src/spidermonkey.cpp -o c_src/spidermonkey.o

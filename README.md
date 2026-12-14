@@ -23,7 +23,7 @@ The library is tested against the following mozjs versions:
 
 | mozjs version | Fedora version     |
 |---------------|--------------------|
-| mozjs128      | Fedora 42–43       |
+| mozjs128      | Fedora 44          |
 | mozjs140      | Fedora 44–45, rawhide |
 
 The build system auto-detects the installed version via `pkg-config`.
@@ -39,7 +39,7 @@ The build system auto-detects the installed version via `pkg-config`.
 ### Fedora
 
 ```sh
-sudo dnf install erlang-rebar3 gcc-c++ mozjs128-devel pkg-config make
+sudo dnf install erlang-rebar3 gcc-c++ mozjs140-devel pkg-config make
 ```
 
 ### Debian/Ubuntu
@@ -47,8 +47,11 @@ sudo dnf install erlang-rebar3 gcc-c++ mozjs128-devel pkg-config make
 SpiderMonkey dev packages are available as `libmozjs-*-dev`:
 
 ```sh
-sudo apt install erlang-dev g++ libmozjs-128-dev pkg-config make
+sudo apt install erlang-dev g++ libmozjs-140-dev pkg-config make
 ```
+
+Debian 13 and Ubuntu 24.04 only ship `libmozjs-128-dev`; the build system
+falls back to it automatically.
 
 ## Quick Start
 
