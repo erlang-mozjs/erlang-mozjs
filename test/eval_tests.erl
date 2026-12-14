@@ -222,6 +222,45 @@ error_test_() ->
             ]
         end}.
 
+%% Error payloads are JSON, so both message and source have to be escaped
+%% before they are embedded. Messages routinely contain quotes, backslashes
+%% and control characters, e.g. when a script throws a string.
+error_json_escaping_test_() ->
+    {setup,
+        fun() -> {ok, Handle} = mozjs_nif:sm_init(8, 8), Handle end,
+        fun(Handle) -> mozjs_nif:sm_stop(Handle) end,
+        fun(Handle) ->
+            [
+                {"Thrown string with a double quote",
+                    ?_assertEqual(
+                        {error, #{
+                            <<"lineno">> => 0,
+                            <<"message">> => <<"a\"b">>,
+                            <<"source">> => <<"<thrown>">>
+                        }},
+                        js:define(Handle, <<"throw \"a\\\"b\";">>)
+                    )},
+                {"Thrown string with a backslash",
+                    ?_assertEqual(
+                        {error, #{
+                            <<"lineno">> => 0,
+                            <<"message">> => <<"a\\b">>,
+                            <<"source">> => <<"<thrown>">>
+                        }},
+                        js:define(Handle, <<"throw \"a\\\\b\";">>)
+                    )},
+                {"Thrown string with newline, tab and control character",
+                    ?_assertEqual(
+                        {error, #{
+                            <<"lineno">> => 0,
+                            <<"message">> => <<"a\nb\tc", 1, "d">>,
+                            <<"source">> => <<"<thrown>">>
+                        }},
+                        js:define(Handle, <<"throw \"a\\nb\\tc\\u0001d\";">>)
+                    )}
+            ]
+        end}.
+
 %% Internal functions
 verify_error({error, #{<<"lineno">> := LineNo, <<"message">> := Msg, <<"source">> := Source}}) when
     is_number(LineNo), is_binary(Msg), is_binary(Source)
